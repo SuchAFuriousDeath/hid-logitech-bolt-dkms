@@ -1,0 +1,177 @@
+From 382069ba9d2ee9534e09efbfd3ec684d82a6a772 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Tom=C3=A1=C5=A1=20Proch=C3=A1zka?=
+ <48620541+SuchAFuriousDeath@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 14:52:36 +0100
+Subject: [PATCH 2/2] HID: logitech-dj: add support for the Logitech Bolt
+ receiver
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The Logitech Bolt receiver (USB ID 046d:c548) was not handled by
+hid-logitech-dj, so paired peripherals fell through to hid-generic
+and could not expose battery state through the HID++ feature
+framework / power_supply class.
+
+Add a new recvr_type_bolt and the minimum changes needed to take a
+Bolt receiver from "unrecognised" to "paired peripherals fully
+usable, with battery reporting":
+
+  1. Match 046d:c548 in logi_dj_receivers as recvr_type_bolt with
+     no_dj_interfaces = 3, since the Bolt's HID++ control plane is
+     on interface 2 (Unifying uses interface 1).
+
+  2. Pass the Bolt receiver's non-HID++ interfaces (boot keyboard
+     on 0, boot mouse + consumer/system controls on 1, vendor on 3)
+     straight through HID_CONNECT_DEFAULT so plain typing and
+     pointing keep producing evdev events, and userspace tools such
+     as Solaar can still reach the vendor interface via hidraw.
+
+  3. Bolt receivers stall the HID Class SET_REPORT used by
+     logi_dj_recv_switch_to_dj_mode() and
+     logi_dj_recv_query_hidpp_devices(); there is no interrupt-OUT
+     endpoint to fall back to. Empirically the receiver still acts
+     on the request - it begins emitting device-connection
+     notifications - so factor the tolerance into a single helper,
+     logi_dj_filter_set_report_err(), that swallows only -EPIPE for
+     recvr_type_bolt and propagates every other error unchanged.
+
+  4. Bolt-paired peripherals identify with proto-type 0x10 in the
+     receiver's device-connection notifications. Add a "Bolt" case
+     to logi_hidpp_recv_queue_notif() so they become proper dj
+     workitems and virtual hid_devices instead of being rejected
+     as "unusable device of type UNKNOWN (0x10)". The 0x10 value
+     is empirical and matches what Solaar uses in userspace.
+
+After these changes the existing wildcard match in hid-logitech-hidpp's
+hidpp_devices[] picks up the virtual hid_device, HID++ 2.0 feature
+0x1000/0x1001 is queried, and a hidpp_battery_N power_supply is
+registered with model name, capacity and status, which UPower then
+exports.
+
+Tested with a Logitech Wireless Keyboard (046d:b378, MX Keys S
+paired through a Bolt receiver). Reports on other Bolt-paired
+peripherals welcome.
+
+Signed-off-by: Tomáš Procházka <48620541+SuchAFuriousDeath@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/hid/hid-logitech-dj.c | 53 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 53 insertions(+)
+
+diff --git a/drivers/hid/hid-logitech-dj.c b/drivers/hid/hid-logitech-dj.c
+index 230abff5fcd5..3dede609060f 100644
+--- a/drivers/hid/hid-logitech-dj.c
++++ b/drivers/hid/hid-logitech-dj.c
+@@ -121,6 +121,7 @@ enum recvr_type {
+ 	recvr_type_27mhz,
+ 	recvr_type_bluetooth,
+ 	recvr_type_dinovo,
++	recvr_type_bolt,
+ };
+ 
+ struct dj_report {
+@@ -1156,6 +1157,15 @@ static void logi_hidpp_recv_queue_notif(struct hid_device *hdev,
+ 		logi_hidpp_dev_conn_notif_equad(hdev, hidpp_report, &workitem);
+ 		workitem.reports_supported |= STD_KEYBOARD;
+ 		break;
++	case 0x10:
++		/*
++		 * Empirically the proto-type byte for Bolt-paired peripherals;
++		 * matches what Solaar treats as Bolt in userspace.
++		 */
++		device_type = "Bolt";
++		logi_hidpp_dev_conn_notif_equad(hdev, hidpp_report, &workitem);
++		workitem.reports_supported |= STD_KEYBOARD;
++		break;
+ 	}
+ 
+ 	/* custom receiver device (eg. powerplay) */
+@@ -1290,6 +1300,27 @@ static int logi_dj_recv_send_report(struct dj_receiver_dev *djrcv_dev,
+ 	return 0;
+ }
+ 
++/*
++ * Bolt receivers (046d:c548) stall the HID Class SET_REPORT used to
++ * enable HID++ notifications and to trigger fake device-arrival events:
++ * the HID++ control interface has no interrupt-OUT endpoint, so
++ * SET_REPORT is the only delivery path, and the receiver answers with
++ * -EPIPE. Empirically the receiver still acts on the request - it
++ * starts emitting the expected device-connection notifications - so
++ * swallow just that one error code and continue. Any other error is
++ * real and propagates unchanged.
++ */
++static int logi_dj_filter_set_report_err(struct dj_receiver_dev *djrcv_dev,
++					 int retval)
++{
++	if (retval == -EPIPE && djrcv_dev->type == recvr_type_bolt) {
++		hid_dbg(djrcv_dev->hidpp,
++			"Bolt: tolerating SET_REPORT stall (request still acts on receiver)\n");
++		return 0;
++	}
++	return retval;
++}
++
+ static int logi_dj_recv_query_hidpp_devices(struct dj_receiver_dev *djrcv_dev)
+ {
+ 	static const u8 template[] = {
+@@ -1312,6 +1343,7 @@ static int logi_dj_recv_query_hidpp_devices(struct dj_receiver_dev *djrcv_dev)
+ 				    hidpp_report, sizeof(template),
+ 				    HID_OUTPUT_REPORT,
+ 				    HID_REQ_SET_REPORT);
++	retval = logi_dj_filter_set_report_err(djrcv_dev, retval);
+ 
+ 	kfree(hidpp_report);
+ 	return (retval < 0) ? retval : 0;
+@@ -1403,6 +1435,7 @@ static int logi_dj_recv_switch_to_dj_mode(struct dj_receiver_dev *djrcv_dev,
+ 	retval = hid_hw_raw_request(hdev, REPORT_ID_HIDPP_SHORT, buf,
+ 			HIDPP_REPORT_SHORT_LENGTH, HID_OUTPUT_REPORT,
+ 			HID_REQ_SET_REPORT);
++	retval = logi_dj_filter_set_report_err(djrcv_dev, retval);
+ 
+ out:
+ 	kfree(dj_report);
+@@ -1897,6 +1930,7 @@ static int logi_dj_probe(struct hid_device *hdev,
+ 	case recvr_type_27mhz:		no_dj_interfaces = 2; break;
+ 	case recvr_type_bluetooth:	no_dj_interfaces = 2; break;
+ 	case recvr_type_dinovo:		no_dj_interfaces = 2; break;
++	case recvr_type_bolt:		no_dj_interfaces = 3; break;
+ 	}
+ 	if (hid_is_usb(hdev)) {
+ 		intf = to_usb_interface(hdev->dev.parent);
+@@ -1905,6 +1939,21 @@ static int logi_dj_probe(struct hid_device *hdev,
+ 			hdev->quirks |= HID_QUIRK_INPUT_PER_APP;
+ 			return hid_hw_start(hdev, HID_CONNECT_DEFAULT);
+ 		}
++		/*
++		 * The Bolt receiver exposes its boot-protocol keyboard on
++		 * interface 0, boot mouse + multimedia/system controls on
++		 * interface 1, the HID++ control plane on interface 2, and
++		 * a vendor collection on interface 3. Only interface 2 needs
++		 * the dj/hidpp stack; the other three are handed to the
++		 * input subsystem so plain typing and pointing keep producing
++		 * evdev events, and userspace tools (Solaar etc.) can still
++		 * reach the vendor interface via hidraw.
++		 */
++		if (id->driver_data == recvr_type_bolt && intf &&
++		    intf->altsetting->desc.bInterfaceNumber != 2) {
++			hdev->quirks |= HID_QUIRK_INPUT_PER_APP;
++			return hid_hw_start(hdev, HID_CONNECT_DEFAULT);
++		}
+ 	}
+ 
+ 	output_report_enum = &hdev->report_enum[HID_OUTPUT_REPORT];
+@@ -2068,6 +2117,10 @@ static const struct hid_device_id logi_dj_receivers[] = {
+ 	  HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH,
+ 		USB_DEVICE_ID_LOGITECH_UNIFYING_RECEIVER_2),
+ 	 .driver_data = recvr_type_dj},
++	{ /* Logitech Bolt receiver (0xc548) - HID++ on interface 2, no DJ */
++	  HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH,
++		USB_DEVICE_ID_LOGITECH_BOLT_RECEIVER),
++	 .driver_data = recvr_type_bolt},
+ 
+ 	{ /* Logitech Nano mouse only receiver (0xc52f) */
+ 	  HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH,
+-- 
+2.56.1
+

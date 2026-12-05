@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Check whether the hid-logitech-dj-bolt DKMS module is built for every
+# installed kernel (default, used by the pacman hook) or active in the running
+# kernel (--notify, used by the login notification).
+
+NAME="hid-logitech-dj-bolt"
+REPO="@REPO@"
+HINT="Run $REPO/sync-dkms.sh, then $REPO/install-dkms.sh <dir>"
+
+if [[ ${1:-} == --notify ]]; then
+    if ! modinfo -n hid_logitech_dj 2>/dev/null | grep -q '/updates/dkms/'; then
+        notify-send -u critical -a "Bolt battery" \
+            "Bolt battery module not active" \
+            "Kernel $(uname -r) uses the stock Logitech driver (no keyboard battery). $HINT"
+    fi
+    exit 0
+fi
+
+missing=()
+for k in /usr/lib/modules/*/; do
+    k=$(basename "$k")
+    [[ -e /usr/lib/modules/$k/vmlinuz ]] || continue     # skip leftover dirs
+    dkms status -m "$NAME" -k "$k" 2>/dev/null | grep -q ': installed' || missing+=("$k")
+done
+
+if (( ${#missing[@]} )); then
+    echo "=================================================================="
+    echo " WARNING: $NAME is NOT built for: ${missing[*]}"
+    echo " Those kernels use the stock driver (keyboard works, no battery)."
+    echo " $HINT"
+    echo "=================================================================="
+fi
+exit 0

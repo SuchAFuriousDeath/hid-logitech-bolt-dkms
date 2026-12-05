@@ -1,0 +1,12 @@
+# generated DKMS sources and build output
+dkms-*/
+*.ko
+*.o
+*.mod
+*.mod.c
+*.cmd
+.*.cmd
+Module.symvers
+modules.order
+.tmp_versions/
+test-dkms.log

@@ -1,0 +1,55 @@
+From 5f747f4da9a4e822c1d5766303449f54914f5550 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Tom=C3=A1=C5=A1=20Proch=C3=A1zka?=
+ <48620541+SuchAFuriousDeath@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 14:52:36 +0100
+Subject: [PATCH 1/2] HID: logitech-hidpp: treat HID++ devices that reject the
+ SW-ID as HID++ 2.0
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+hidpp_root_get_protocol_version() assumes that a device answering the
+protocol version query with HIDPP_ERROR_INVALID_SUBID is a HID++ 1.0
+device. Peripherals paired through a Logitech Bolt receiver answer
+that way too, even though they speak HID++ 2.0, so the driver falls
+back to the 1.0 path and never queries the battery features.
+
+If the device advertises long HID++ reports (report ID 0x11), treat it
+as HID++ 2.0 instead. Genuine HID++ 1.0 devices without long report
+support keep the existing behaviour.
+
+Tested with a Logitech MX Keys S (046d:b378) paired through a Bolt
+receiver (046d:c548).
+
+Signed-off-by: Tomáš Procházka <48620541+SuchAFuriousDeath@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/hid/hid-logitech-hidpp.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/hid/hid-logitech-hidpp.c b/drivers/hid/hid-logitech-hidpp.c
+index 60fc6b86a085..8b38efbaf2d7 100644
+--- a/drivers/hid/hid-logitech-hidpp.c
++++ b/drivers/hid/hid-logitech-hidpp.c
+@@ -982,6 +982,18 @@ static int hidpp_root_get_protocol_version(struct hidpp_device *hidpp)
+ 			ping_data, sizeof(ping_data), &response);
+ 
+ 	if (ret == HIDPP_ERROR_INVALID_SUBID) {
++		/*
++		 * Some receivers (e.g., Bolt) reject the SW-ID in the protocol
++		 * version query. If the device has LONG report support (0x11),
++		 * it's HID++ 2.0 capable.
++		 */
++		if (hidpp->supported_reports & HIDPP_REPORT_LONG_SUPPORTED) {
++			hidpp->protocol_major = 2;
++			hidpp->protocol_minor = 0;
++			goto print_version;
++		}
++
++		/* Genuine HID++ 1.0 device */
+ 		hidpp->protocol_major = 1;
+ 		hidpp->protocol_minor = 0;
+ 		goto print_version;
+-- 
+2.56.1
+

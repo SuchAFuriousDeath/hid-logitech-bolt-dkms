@@ -1,0 +1,12 @@
+[Unit]
+Description=Warn if the Bolt battery DKMS module is not active for this kernel
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 15
+ExecStart=/usr/local/bin/bolt-dkms-check --notify
+
+[Install]
+WantedBy=graphical-session.target
