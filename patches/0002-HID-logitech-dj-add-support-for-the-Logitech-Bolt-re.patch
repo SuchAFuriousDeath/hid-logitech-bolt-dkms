@@ -2,7 +2,7 @@ From 382069ba9d2ee9534e09efbfd3ec684d82a6a772 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Tom=C3=A1=C5=A1=20Proch=C3=A1zka?=
  <48620541+SuchAFuriousDeath@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 14:52:36 +0100
-Subject: [PATCH 2/2] HID: logitech-dj: add support for the Logitech Bolt
+Subject: [PATCH 2/3] HID: logitech-dj: add support for the Logitech Bolt
  receiver
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

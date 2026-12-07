@@ -1,0 +1,82 @@
+From 43e596ff5853068f2945d07ad6c1a785927cce44 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Tom=C3=A1=C5=A1=20Proch=C3=A1zka?=
+ <48620541+SuchAFuriousDeath@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 11:10:48 +0100
+Subject: [PATCH 3/3] HID: logitech-hidpp: keep battery online while charging
+ if capacity is known
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Since commit 284f8d759267 ("HID: logitech-hidpp: battery: provide ONLINE
+property"), devices using the Battery Level Status feature (0x1000) only
+report ONLINE while discharging or full, because many of them send a
+capacity of 0 (unknown) in every other state.
+
+Some devices keep reporting the real level while charging; an MX Keys S
+paired through a Bolt receiver reports e.g. 100% with status "recharging".
+For those, ONLINE drops to 0 for the whole charge and UPower treats the
+battery as belonging to a disconnected device, so it disappears from the
+desktop until charging completes.
+
+Treat a non-zero capacity reported while charging as valid, and keep ONLINE
+set in that case. Devices that report 0 while charging behave as before.
+
+Signed-off-by: Tomáš Procházka <48620541+SuchAFuriousDeath@users.noreply.github.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/hid/hid-logitech-hidpp.c | 24 ++++++++++++++++++------
+ 1 file changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/hid/hid-logitech-hidpp.c b/drivers/hid/hid-logitech-hidpp.c
+index 8b38efbaf2d7..3d7098a19914 100644
+--- a/drivers/hid/hid-logitech-hidpp.c
++++ b/drivers/hid/hid-logitech-hidpp.c
+@@ -1326,6 +1326,20 @@ static int hidpp20_batterylevel_get_battery_info(struct hidpp_device *hidpp,
+ 	return 0;
+ }
+ 
++/*
++ * The capacity is reliable when discharging or full. Many devices report 0
++ * (unknown) while charging, but some (e.g. the MX Keys S) keep reporting the
++ * real level, so treat a non-zero value while charging as valid too. Without
++ * this, ONLINE drops to 0 for the whole charge and userspace (UPower) treats
++ * the device as disconnected.
++ */
++static bool hidpp20_batterylevel_capacity_valid(int status, int capacity)
++{
++	return status == POWER_SUPPLY_STATUS_DISCHARGING ||
++	       status == POWER_SUPPLY_STATUS_FULL ||
++	       (status == POWER_SUPPLY_STATUS_CHARGING && capacity > 0);
++}
++
+ static int hidpp20_query_battery_info_1000(struct hidpp_device *hidpp)
+ {
+ 	int ret;
+@@ -1354,9 +1368,8 @@ static int hidpp20_query_battery_info_1000(struct hidpp_device *hidpp)
+ 	hidpp->battery.status = status;
+ 	hidpp->battery.capacity = capacity;
+ 	hidpp->battery.level = level;
+-	/* the capacity is only available when discharging or full */
+-	hidpp->battery.online = status == POWER_SUPPLY_STATUS_DISCHARGING ||
+-				status == POWER_SUPPLY_STATUS_FULL;
++	hidpp->battery.online = hidpp20_batterylevel_capacity_valid(status,
++								      capacity);
+ 
+ 	return 0;
+ }
+@@ -1377,9 +1390,8 @@ static int hidpp20_battery_event_1000(struct hidpp_device *hidpp,
+ 							  &next_capacity,
+ 							  &level);
+ 
+-	/* the capacity is only available when discharging or full */
+-	hidpp->battery.online = status == POWER_SUPPLY_STATUS_DISCHARGING ||
+-				status == POWER_SUPPLY_STATUS_FULL;
++	hidpp->battery.online = hidpp20_batterylevel_capacity_valid(status,
++								      capacity);
+ 
+ 	changed = capacity != hidpp->battery.capacity ||
+ 		  level != hidpp->battery.level ||
+-- 
+2.56.1
+
