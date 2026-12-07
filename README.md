@@ -18,7 +18,7 @@ Full
 ## How it works
 
 The module is the kernel's own `hid-logitech-dj` + `hid-logitech-hidpp`
-drivers for your exact kernel version, downloaded from kernel.org, with two
+drivers for your exact kernel version, downloaded from kernel.org, with three
 small patches applied ([`patches/`](patches/)):
 
 1. **hidpp:** Bolt-paired devices answer the HID++ protocol-version query with
@@ -31,6 +31,10 @@ small patches applied ([`patches/`](patches/)):
    receiver stalls the `SET_REPORT` used to enable notifications but still acts
    on it, so that one error (`-EPIPE`) is tolerated. Paired devices report
    proto-type `0x10`, which is added as "Bolt".
+3. **hidpp:** keep the battery `online` while charging when the device still
+   reports a real capacity. Otherwise UPower 1.91.5 treats it as disconnected
+   and the battery vanishes from the desktop for the whole charge (UPower has
+   since fixed this on its side, unreleased as of December 2026).
 
 Input still goes through the normal HID path; the patches only add the HID++
 control channel needed for the battery.
@@ -83,7 +87,7 @@ installs two optional update checks (skip them with `--no-extras`):
   rebasing onto the new kernel; please open an issue.
 
 This keeps the driver code identical to upstream for your kernel apart from
-the two patches, instead of running an old copy of the driver on a new kernel.
+the patches, instead of running an old copy of the driver on a new kernel.
 
 ## Uninstall
 
